@@ -19,7 +19,30 @@
 
 - **Microsoft.CodeAnalysis.CSharp로 syntax tree만 파싱.** Semantic model(컴파일 컨텍스트)은 쓰지 않는다.
 - **근거**: Semantic은 Unity 프로젝트 로드(csproj 재생성, SDK 어셈블리 경로)에 묶여 에디터 밖 실행이 고통스럽다. UdonSharp는 "한 클래스 = 한 파일 = 한 UdonSharpBehaviour" 관례라 `[UdonSynced]` 선언과 사용처가 같은 파일에 있는 경우가 대부분 — syntax 레벨 + 파일 내 휴리스틱으로 도메인 규칙의 80%가 잡힌다.
-- **경량 프로젝트 인덱스**: 파일 간 정보가 필요한 규칙(D001의 외부 참조 확인, P002의 "이 필드 타입이 프로젝트 내 UdonSharpBehaviour인가")을 위해, 전 파일의 심볼/접근 패턴을 가볍게 수집하는 인덱스를 만든다. Semantic model의 대체물.
+- **경량 프로젝트 인덱스**: 파일 간 정보가 필요한 규칙(D001의 외부 참조 확인, C002의 외부 직렬화 경로 확인, P002의 "이 필드 타입이 UdonSharpBehaviour인가")을 위한 Semantic model의 대체물.
+
+### 프로젝트 인덱스 상세
+
+**스키마 v1** — 인덱스 의존 규칙의 요구를 역산한 최소 항목:
+
+| 항목 | 소비자 |
+|---|---|
+| 타입 선언: 타입명 + 네임스페이스 + **base 타입명 리스트** | P002 (UdonSharpBehaviour 판정) |
+| public 필드 선언 | D001 |
+| 멤버 접근 출현 (`식별자.멤버명`) | D001 교차 참조, C002 외부 `RequestSerialization()` 호출 |
+| 문자열 리터럴 | D001 (`GetProgramVariable` 보류 판정) |
+| using 지시문 (별칭 포함) | 이름 해석 |
+
+규칙 추가로 인덱스가 확장될 때는 이 표에 항목을 추가하는 명시적 결정으로 다룬다.
+
+**상속 체인의 추이적 해석**: `RoundManager : GameManagerBase : UdonSharpBehaviour`가 파일 셋에 걸치는 경우, base 타입명 리스트를 인덱스에서 추이적으로 따라가 판정한다. 사이클 방어(방문 집합) 필수.
+
+**이름 해석 공통 원칙**: 동명 타입이 복수 네임스페이스에 존재하거나 using 별칭으로 모호해지면 **해당 판정은 침묵** — D001만의 기조가 아니라 전 규칙 공통 원칙. 일반화하면: 휴리스틱이 실패할 때 **오탐 방향 실패는 금지, 미탐 방향 실패만 허용**. 규칙마다 "이 휴리스틱은 실패 시 어느 방향으로 넘어지는가"를 설계 항목으로 요구한다.
+
+**성능 예산**: 인덱스 범위(Assets + Packages)는 서드파티 애셋이 많으면 .cs 수천 개다. 통제 수단 셋:
+1. **지연 구축** — 인덱스 의존 규칙이 전부 꺼져 있으면 인덱스를 만들지 않는다.
+2. **경량 패스** — 인덱스 전용 파일(경고 대상 아님)은 전체 규칙 분석 없이 스키마 항목 추출만 하는 싼 패스로 처리.
+3. **조회 API 추상화** — 인덱스 접근을 인터페이스로 감싸, 나중에 파일 단위 캐시(mtime/해시 키) 도입이 구현 교체로 끝나게 한다. v1은 무캐시 + 병렬 파싱 + 실측으로 시작.
 
 ### 형태: one-shot CLI, .NET 8 콘솔 앱 단일 프로젝트
 
@@ -47,9 +70,9 @@
 
 | ID | 규칙 | 검출 방법 / 비고 |
 |---|---|---|
-| **C001** | sync 모드 모순 패밀리 | `[UdonBehaviourSyncMode]` 속성과 synced 필드 선언 대조. 하위 패턴: ① synced 배열 + `Continuous` (배열 sync는 Manual 전용 — 확정 버그, 최고 심각도) ② `None`/`NoVariableSync` + `[UdonSynced]` 필드 (확정 모순) ③ `Continuous` + `RequestSerialization()` 호출 (무의미 — Manual 의도였을 확률) ④ 속성 없음 + synced 필드 (기본값 의존, 낮은 경고) ⑤ `Continuous`인데 synced 필드가 이벤트에서만 드물게 변경 (info 수준). 위쪽 절반은 순수 문법 대조라 오탐 제로 — 도구 신뢰 자본의 기반 |
-| **C002** | Manual sync인데 `RequestSerialization()` 부재 | 파일 내 검색. 상태가 영원히 전송 안 되는 실버그 직결 |
-| **N001** | synced 필드에 Update/루프/딜레이 재귀 내 대입 | 타이머 안티패턴. `Update()` 내 대입, `SendCustomEventDelayedSeconds` 재귀 루프 내 대입 검출. `Time.time`/`GetServerTimeInSeconds()`를 1회 기록하는 것은 정상 통과. 처방 계층: 일반 타이머 → 시작 신호만 sync 후 로컬 진행 / 정밀 타이머 → 서버 시간 기준점 sync |
+| **C001** | sync 모드 모순 패밀리 | `[UdonBehaviourSyncMode]` 속성과 synced 필드 선언 대조. 하위 패턴: ① synced 배열/`string` + `Continuous` (배열·string sync는 Manual 전용 — error) ② `None`/`NoVariableSync` + `[UdonSynced]` 필드 (확정 모순 — error) ③ `Continuous` + `RequestSerialization()` 호출 (무의미 — Manual 의도였을 확률, error) ④ 속성 없음 + synced 필드 (기본 `Any` = 인스턴스마다 인스펙터에서 개별 설정 — 위험의 본질은 "코드만 봐서는 sync 모드를 알 수 없음", warning) ⑤ `Continuous`인데 synced 필드가 이벤트에서만 드물게 변경 (Manual 전환 제안, info). ①~③은 순수 문법 대조라 오탐 여지가 최소 — 도구 신뢰 자본의 기반. 단 ①②는 U# 컴파일러도 컴파일 에러로 거부하는 코드이므로, 포지셔닝은 "확정 버그 검출"이 아니라 **컴파일 없이 커밋 전에 잡는 사전 게이트** (AI 게이트 용도에서는 이게 가치의 본체) |
+| **C002** | Manual sync인데 `RequestSerialization()` 부재 | 상태가 영원히 전송 안 되는 실버그 직결. 발화 조건: **synced 필드에 런타임 대입이 있는데** 직렬화 경로가 없을 때만 (초기값만 sync하는 behaviour는 late joiner에게 join 시 자동 직렬화되므로 버그 아님). 직렬화 경로 확인은 파일 내 검색 + **프로젝트 인덱스 교차 확인** — 외부 스크립트가 `target.RequestSerialization()`을 호출하는 매니저 패턴, 베이스 클래스 호출(U# 1.x는 상속 지원)이 실전에서 흔한 오탐 벡터 |
+| **N001** | synced 필드에 Update/루프/딜레이 재귀 내 대입 | 타이머 안티패턴. 분기 축은 **sync 모드 × 값의 성격** 2차원: ⓐ Manual + `Update()` 내 대입(특히 매 프레임 `RequestSerialization`) = error — 전송 누락 또는 대역폭 남용 ⓑ 모드 불문, 누적형 대입(`x += Time.deltaTime`, 매 프레임 `x = Time.time`) 또는 `SendCustomEventDelayedSeconds` 재귀 루프 내 대입 = warning — 수신자가 로컬 계산 가능한 파생값을 전송하는 낭비 ⓒ Continuous + 비파생 연속값(위치, 아날로그 입력) 매 프레임 대입 = **통과** — Continuous에서 대입은 로컬 쓰기일 뿐이고 네트워크 계층이 자체 주기(~10Hz)로 샘플링하므로 이것이 설계 목적 그 자체 (드물게 변하는 값이면 C001⑤가 담당). 기준점(`Time.time`/`GetServerTimeInSeconds()`) 1회 기록은 정상 통과. 처방 계층: 일반 타이머 → 시작 신호만 sync 후 로컬 진행 / 정밀 타이머 → 서버 시간 기준점 sync |
 | **P001** | Update 내 `GetComponent`/`Find`/`GetPlayerById` | 고전. 검출 쉽고 오탐 거의 없음 — 워밍업 규칙 |
 | **P002** | Update 내 크로스-behaviour 호출 | Udon VM은 인라인 최적화가 없고 특히 다른 UdonBehaviour로의 호출이 비쌈 — 범용 린터의 "메서드 추출" 통념과 정반대인 도구의 존재 이유 규칙. 필드 타입명을 프로젝트 인덱스와 대조해 UdonSharpBehaviour 여부 판정. 이진 판정 대신 **비용 추정 점수** 지향(루프 내 여부 × 호출 수 → 심각도). 오탐 위험 최대 규칙이므로 억제 시스템과 세트로 운용 |
 | **D001** | 외부 사용 없는 public 필드 | 프로젝트 인덱스에서 `식별자.필드명` 교차 참조. 미사용이면 "`[SerializeField] private`으로 바꿔라". **함정**: `GetProgramVariable("name")` 등 문자열 기반 접근은 정적 추적 불가 → 프로젝트 내 문자열 리터럴이 필드명과 일치하면 판정 보류. 기조: "확신 없으면 침묵" |
@@ -75,14 +98,21 @@
 Packages/dev.grasshopper.udonlint/   (VPM ID는 구현 시 확정)
 ├── package.json        # VPM 매니페스트
 ├── README.md
-└── Tools~/
-    └── udonlint.dll    # 빌드된 CLI + 의존성
+└── Tools~/                              # dotnet publish 출력 폴더 전체
+    ├── udonlint.dll
+    ├── udonlint.runtimeconfig.json      # 없으면 실행 불가 — 타겟 런타임 지정
+    ├── udonlint.deps.json               # 없으면 실행 불가 — 의존성 해석
+    ├── Microsoft.CodeAnalysis.CSharp.dll
+    └── (기타 전이 의존 DLL)
 ```
 
 - `Tools~/`는 Unity가 임포트 자체를 안 하므로 컴파일 영향/Roslyn 충돌/asmdef 전부 무관. Unity 입장에서 이 패키지는 존재하지 않는 것과 같다.
 - **스탠드얼론 리포 대비 장점**: ① 경로 안정성 — 훅에서 `Packages/<id>/Tools~/udonlint.dll`이 어느 프로젝트든 동일 상대 경로 ② 프로젝트별 버전 고정 — AI 게이트 재현성 ③ 에디터 래퍼가 필요해지면 같은 패키지에 `Editor/`만 추가.
-- 배포물은 소스가 아니라 **빌드된 DLL** (`dotnet udonlint.dll ...`) — `dotnet run`의 실행당 빌드 체크 수 초를 회피하고, 사용자 머신 빌드 실패 변수 제거. 릴리스는 vpm-package-template 관례(GitHub Pages 리스팅 index.json + Actions 릴리스 zip).
-- 요구사항: .NET 8 런타임. 공개 배포 시 문턱이 되면 self-contained 실행 파일 동봉을 그때 검토.
+- 배포물은 소스가 아니라 **`dotnet publish` 출력 폴더 전체** (`dotnet Tools~/udonlint.dll ...`) — `dotnet run`의 실행당 빌드 체크 수 초를 회피하고, 사용자 머신 빌드 실패 변수 제거. 단일 DLL만으로는 실행되지 않는다 — runtimeconfig/deps.json과 의존 DLL이 세트다.
+- `runtimeconfig.json`에 **`rollForward: LatestMajor`** — .NET 9/10만 설치된 머신에서도 실행. Roslyn 파싱 도구라 런타임 메이저 차이에 민감한 API가 없다.
+- **훅에서 dotnet 부재 = 게이트 실패.** `dotnet` 미설치면 셸이 exit 127로 죽는데, 훅이 이를 잡지 않으면 AI 게이트가 "린트 통과"로 오독한다. 8절의 "모르면 실패" 원칙의 훅 버전 — 래퍼 스크립트가 실행 실패를 게이트 실패로 처리한다는 계약을 훅 문서(12절)에 포함.
+- 릴리스는 vpm-package-template 관례(GitHub Pages 리스팅 index.json + Actions 릴리스 zip). 릴리스 체크리스트: **zip에 `Tools~/`가 보존되는지 확인** — `~` 접미사 폴더가 패키징 단계에서 누락되는 실수 방지.
+- 요구사항: .NET 8+ 런타임. 공개 배포 시 문턱이 되면 self-contained 실행 파일 동봉을 그때 검토.
 
 ## 6. 실행 범위 (opt-in, 안전장치)
 
@@ -92,8 +122,9 @@ Packages/dev.grasshopper.udonlint/   (VPM ID는 구현 시 확정)
 - `include`가 비어 있으면: 스캔 0건 + "include가 비어 있음" 안내 출력 (조용한 0건 성공 금지 — 설정 실수를 영원히 모르게 됨).
 - CLI 인자로 파일 직접 지정 시 설정보다 우선하되, exclude에 걸리는 파일이면 "이 파일은 범위 밖" 경고.
 - **이층 범위 구조** (D001 오탐 방지에 필수):
-  - `include` = **경고를 낼** 파일
-  - 인덱싱 범위 = **참조를 찾아볼** 파일 (기본: Assets 전체 + Packages) — 내 public 필드를 서드파티 코드가 읽고 있을 수 있으므로 인덱스는 더 넓게 잡는다.
+  - `include` = **경고를 낼** 파일. 좁아야 안전 — 범위 밖 경고는 AI가 남의 코드를 고치는 사고로 이어진다.
+  - 인덱싱 범위 = **참조를 찾아볼** 파일. 넓어야 안전 — 좁히면 D001/C002의 실패 방향이 침묵(미탐)에서 오탐으로 뒤집힌다 (내 public 필드를 읽는 서드파티 참조를 못 보고 "미사용" 경고).
+  - 인덱스 기본 범위: **Assets 전체 + embedded Packages (`Packages/` 직속). `Library/PackageCache`는 제외** — 불변 캐시라 인덱싱 비용 대비 가치가 낮다. `exclude`는 경고 범위에만 적용되고 인덱스 범위에는 적용하지 않는다 (제외한 Generated 코드가 내 필드를 쓰는 경우의 오탐 방지). 성능상 필요 시 `indexScope` 설정 키로 좁힐 수 있되, 좁힌 만큼의 D001 오탐 위험은 사용자 책임임을 문서화한다.
 
 ## 7. 억제 시스템
 
@@ -107,11 +138,41 @@ roundManager.Tick();
 - **사유는 `--` 뒤에.** 사유 없는 억제는 *작동하되* M001 경고 발생 — 억제 실패가 아니라 빚으로 기록. 규칙 체계가 자기 자신을 감시하는 재귀 구조.
 - **AI 억제 남용 방지**: `--list-suppressions` 모드로 전체 억제를 사유와 함께 덤프 — 커밋 전 "억제가 몇 개 늘었나" 3초 검토용. ("이번 실행에서 새로 생긴 억제" diff 표시는 상태 저장이 필요하므로 v2.)
 
-## 8. 출력
+## 8. 출력과 게이트 계약
+
+AI 게이트가 1급 사용 시나리오이므로 **exit code와 JSON 스키마는 미룰 수 없는 계약이다** — 규칙은 나중에 추가해도 훅이 안 깨지지만, 이 계약은 훅에 물린 순간 변경이 곧 파기다.
+
+### severity — 카테고리와 별개의 축
+
+카테고리(C/N/P/D/M)는 "무엇에 대한 규칙인가"이고, severity는 "얼마나 확실한가"다. 둘을 혼동하지 않는다 — C라고 항상 게이트를 막아야 하는 것도 아니고, N이라고 항상 경미한 것도 아니다.
+
+- **`error`**: 확정/유력 버그. 순수 문법 대조 수준의 확신 (예: C001①②③, C002).
+- **`warning`**: 유력하지만 휴리스틱 (예: C001④, N001, P001, P002, M001).
+- **`info`**: 참고 제안 (예: C001⑤).
+
+severity는 규칙이 아니라 **하위 패턴 단위**로 부여한다 — C001 안에서도 ①은 error, ④는 warning, ⑤는 info로 갈라진다.
+
+### exit code — 4단 분류
+
+| code | 의미 | 비고 |
+|---|---|---|
+| **0** | 클린 | fail threshold 이상 이슈 없음 |
+| **1** | 이슈 검출 | threshold 이상 이슈 존재 |
+| **2** | 설정/사용 오류 | include 빈 설정, 글롭 0매치, 알 수 없는 규칙 ID/설정 키, 범위 밖 파일 지정. "조용한 0건 성공 금지" 기조와 일관되게 **게이트 실패로 처리** |
+| **3** | 내부 오류 | 크래시, 파싱 불가 파일. AI 게이트에서 "모르면 통과"가 아니라 **"모르면 실패"** |
+
+- **기본 fail threshold는 `error`.** 휴리스틱(warning)이 게이트를 막기 시작하면 AI가 억제 주석을 남발하는 역효과 — 7절이 걱정하는 바로 그 시나리오다. "확신 없으면 침묵" 기조의 게이트 버전.
+- **`--strict`**: threshold를 `warning`까지 내림.
+
+### 출력 형식
 
 - **사람 모드 (기본)**: 컬러 콘솔, `파일:라인`, 한 줄 요약, 카테고리별 그룹핑, 요약 통계 (Credo 스타일).
-- **AI 모드 (`--format json`)**: 이슈마다 `rule_id`, `severity`, `location`, `explanation`, `suggested_fix`. 설명은 곧 AI의 수정 프롬프트다 — 예: "N001: synced 변수를 Update에서 매 프레임 씀 → 변경 시점에만 쓰고 RequestSerialization 호출로 변경".
-- **exit code**: 심각도 기반 — 세부 정책(C만 실패? N 포함?)은 구현 시 확정. `--strict` 옵션 고려.
+- **AI 모드 (`--format json`)**:
+  - 최상위에 `schema_version` — 계약 버저닝.
+  - 이슈마다 `rule_id`, `severity`, `location`, `explanation`, `suggested_fix`, `fix_confidence`.
+  - **`fix_confidence: "certain" | "suggestion"`** — 확정 수정(문법 대조 수준)과 검토 제안(휴리스틱)을 구분한다. 구분이 없으면 AI가 오탐을 자동 반영한다.
+  - 설명은 곧 AI의 수정 프롬프트다 — 예: "N001: synced 변수를 Update에서 매 프레임 씀 → 변경 시점에만 쓰고 RequestSerialization 호출로 변경".
+- **결정성**: 진단은 파일 경로 → 라인 순으로 정렬. stdout에는 결과만(JSON 모드에서는 JSON만), 로그/진행 표시는 stderr. AI/CI diff가 흔들리지 않아야 게이트가 성립한다.
 
 ## 9. 설정 — `.udonlint.json` (대상 프로젝트 루트)
 
@@ -127,15 +188,64 @@ roundManager.Tick();
 
 - JSON, 평평한 구조. 규칙별 on/off, 임계값(God behaviour 줄 수, 호출 깊이 등), include/exclude 글롭. exclude가 include를 이긴다.
 
-## 10. 미결 사항 (구현 시 결정)
+## 10. 테스트 전략
+
+오탐 최소는 한 번 달성하는 상태가 아니라 회귀 테스트로만 지켜지는 명제다 — "①~③은 오탐 여지 최소"(3절), "확신 없으면 침묵" 같은 주장의 유지 수단이 곧 테스트다.
+
+### 규칙별 fixture 코퍼스
+
+규칙마다 `.cs` fixture 파일 두 종류:
+
+- **검출 케이스**: 진단이 나와야 할 위치를 주석 마커로 표기 — `// expect: C001 error`. 마커 파서는 직접 작성(소형). 마크업 관례는 Roslyn 공식 analyzer 테스트 하네스에서 검증된 패턴을 빌린 것 — 단 하네스 자체(`Microsoft.CodeAnalysis.Testing`)는 `DiagnosticAnalyzer` 모델에 묶여 있어 우리(비 Analyzer, 13절)에게 해당 없음.
+- **침묵 케이스**: 규칙이 밟으면 안 되는 정상 패턴 (N001의 Continuous 연속값, C002의 외부 매니저 호출 등). **오탐 방지가 검출만큼 1급 테스트 대상** — 2절의 "오탐 방향 실패 금지" 원칙의 집행 수단.
+
+**운영 원칙: 오탐 리포트는 곧 회귀 테스트.** 실전에서 오탐이 발견되면 수정 전에 침묵 케이스 fixture로 먼저 추가한다. 규칙 소스가 "실전에서 밟은 지뢰"인 것과 같은 경로.
+
+### 도구
+
+- **xUnit** — `[Theory]` + fixture 디렉토리 스캔으로 파일당 테스트 1개. 실패 메시지가 "어느 파일 어느 라인"으로 나온다.
+- **Verify** — `--format json` 출력의 golden 테스트. 8절 계약(스키마, 정렬, stdout 순수성)의 집행 수단. 의도된 스키마 변경은 `.verified` 스냅샷 커밋으로 명시적으로 남는다.
+- **무경고 코퍼스** — HeadmanGame 실코드에 udonlint를 실행, 알려진 경고 목록 외 새 경고가 나오면 CI 실패. 오탐 회귀를 실코드 규모에서 잡는 안전망. 별도 도구 불요 — 도구 자신이 테스트 도구.
+
+### 구조 귀결
+
+"단일 프로젝트"(2절) 결정에 예외 하나: **1 소스 프로젝트 + 1 테스트 프로젝트.** 이를 위해 진단 파이프라인(파일 목록 + 설정 → 진단 목록)은 `Main` 밖의 호출 가능한 public API여야 한다 — 어셈블리 분리가 아니라 진입점 함수 하나를 요구하는 것이므로 "코어/CLI 분리 안 함"과 모순되지 않는다.
+
+## 11. 구현 로드맵 — 뼈대 먼저
+
+범위 과대는 그 자체가 리스크다. 마일스톤은 기능 욕심이 아니라 **각 규칙이 요구하는 인프라 수준**으로 나눈다 — 인덱스가 필요 없는 규칙까지만이 첫 릴리스다.
+
+### v0.0.1 — 뼈대 (인덱스 없음, 순수 파일 단위)
+
+목표: 파이프라인이 끝에서 끝까지 서고, 훅에 물릴 수 있는 최소 도구.
+
+- **인프라가 본체**: 설정 로드(include/exclude 글롭) → 파일 스캔 → Roslyn 파싱 → 진단 모델 → 출력(사람/JSON)의 전체 파이프라인. 8절 게이트 계약(severity, exit code 4단, `schema_version`, 결정적 정렬)은 **처음부터 완전하게** — 규칙은 나중에 늘려도 훅이 안 깨지지만 계약은 못 바꾼다.
+- **억제 파서** (`disable-next-line`) — 처음부터 규칙 무관 공통 계층으로 설계, 이후 규칙이 공짜로 얻게.
+- **규칙 3종: C001, P001, M001** — 순수 파일 내 문법 대조. 인덱스도 파일 내 호출그래프도 불요.
+- **테스트 하네스** (10절): fixture 코퍼스 + Verify golden. 규칙 3종의 검출/침묵 케이스로 시작.
+- 이 시점에 HeadmanGame 훅에 물려 **도그푸딩 시작** — 무경고 코퍼스 기준선도 여기서 확보.
+
+### v0.0.2 — 파일 내 흐름 분석
+
+- **N001** — `SendCustomEventDelayedSeconds`의 문자열/`nameof` → 메서드 연결이 필요한 파일 내 미니 호출그래프. 뼈대 규칙보다 구현 난도가 한 단계 위라 분리.
+
+### v0.1 — 프로젝트 인덱스
+
+- 인덱스 스키마 v1 구축 (2절: 지연 구축, 경량 패스, 조회 API 추상화)
+- **C002** (외부 직렬화 경로 확인), **P002**, **D001** — 인덱스 소비 규칙 일괄
+- P002 비용 점수 공식/임계값, D001 문자열 보류 판정은 이 단계의 숙제
+
+**긴장 하나를 인지할 것**: P002는 "도구의 존재 이유" 규칙이라 v0.1이 밀리면 차별화 논거도 같이 밀린다. 뼈대를 얇게 유지해 v0.1 도달을 앞당기는 것이 P002를 뒤로 미루는 것의 전제 조건이다.
+
+## 12. 미결 사항 (구현 시 결정)
 
 - VPM 패키지 ID / 네임스페이스 확정
-- exit code 세부 정책 (`--strict` 포함)
+- 글롭 시맨틱 (구현체 선택, 경로 `/` 정규화, 대소문자, 기준 디렉토리, 설정 파일 탐색 규칙) — **v0.0.1 인프라에 포함되므로 첫 구현 세션에서 확정**
 - P002 비용 점수 공식과 임계값
 - D001 God behaviour 줄 수 등 기본 임계값
 - 대상 프로젝트 훅 연결 방법 문서화 (git pre-commit, Claude Code 훅)
 
-## 11. 명시적으로 안 하기로 한 것
+## 13. 명시적으로 안 하기로 한 것
 
 | 안 하는 것 | 이유 |
 |---|---|
