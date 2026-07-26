@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "diagnostics": [
+    {
+      "rule_id": "C001",
+      "sub_pattern": "example",
+      "severity": "error",
+      "location": {
+        "path": "Assets/한글.cs",
+        "line": 2,
+        "column": 5
+      },
+      "explanation": "구체적인 설명",
+      "suggested_fix": "구체적인 수정",
+      "fix_confidence": "certain"
+    }
+  ],
+  "errors": []
+}
