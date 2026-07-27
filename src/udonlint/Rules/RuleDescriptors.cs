@@ -42,5 +42,10 @@ public static class RuleDescriptors
     public static RuleDescriptor UnknownSuppressionRule(IEnumerable<string> unknownIds) => new(
         "M002", "unknown_suppression_rule", DiagnosticSeverity.Warning, FixConfidence.Certain,
         $"억제 주석에 알 수 없는 규칙 ID({string.Join(", ", unknownIds)})가 있어 이 억제 전체를 적용하지 않았습니다.",
-        "규칙 ID의 철자를 C001, P001, M001, M002 중 하나로 고치거나 불필요한 ID를 제거하세요.");
+        $"규칙 ID의 철자를 {RuleRegistry.KnownIdList} 중 하나로 고치거나 불필요한 ID를 제거하세요.");
+
+    public static readonly RuleDescriptor SuppressionWithoutTarget = new(
+        "M002", "suppression_without_target", DiagnosticSeverity.Warning, FixConfidence.Certain,
+        "disable-next-line 아래에 억제할 수 있는 구문(문장 또는 필드 선언)이 없어 이 억제가 아무 효과도 내지 않습니다. 클래스나 메서드 선언 전체는 억제 대상이 될 수 없습니다.",
+        "억제 주석을 대상 문장 또는 필드 선언 바로 위로 옮기거나, 필요 없다면 제거하세요.");
 }

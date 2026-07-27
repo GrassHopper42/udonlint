@@ -17,6 +17,13 @@ public sealed class ConfigurationTests
     }
 
     [Fact]
+    public void Missing_explicit_config_path_returns_exit_two()
+    {
+        using var workspace = new TestWorkspace();
+        Assert.Equal(2, ProgramEntryTests.Run(["--config", "nope/.udonlint.json"], workspace.Root).ExitCode);
+    }
+
+    [Fact]
     public void Zero_match_glob_returns_exit_two()
     {
         using var workspace = new TestWorkspace();
@@ -53,6 +60,39 @@ public sealed class ConfigurationTests
         var run = ProgramEntryTests.Run(["--format=json", "--config", "Project/.udonlint.json"], workspace.Root);
         Assert.Equal(0, run.ExitCode);
         Assert.Contains("Assets/Test.cs", run.Stdout, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Broken_config_with_missing_direct_file_returns_exit_three()
+    {
+        using var workspace = new TestWorkspace();
+        workspace.Write(".udonlint.json", "{");
+        Assert.Equal(3, ProgramEntryTests.Run(["--config", ".udonlint.json", "missing.cs"], workspace.Root).ExitCode);
+    }
+
+    [Fact]
+    public void Broken_config_with_existing_direct_file_returns_exit_two()
+    {
+        using var workspace = new TestWorkspace();
+        workspace.Write(".udonlint.json", "{");
+        workspace.Write("Clean.cs", "public class Clean { }\n");
+        Assert.Equal(2, ProgramEntryTests.Run(["--config", ".udonlint.json", "Clean.cs"], workspace.Root).ExitCode);
+    }
+
+    [Fact]
+    public void Selection_error_does_not_hide_later_file_error()
+    {
+        using var workspace = new TestWorkspace();
+        workspace.Write(".udonlint.json", "{ \"include\": [\"**/*.cs\"], \"exclude\": [\"Generated/**\"] }");
+        workspace.Write("Generated/Skip.cs", "public class Skip { }\n");
+        workspace.Write("Broken.cs", "public class {\n");
+        var run = ProgramEntryTests.Run(["--format=json", "Generated/Skip.cs", "Broken.cs"], workspace.Root);
+        Assert.Equal(3, run.ExitCode);
+        using var document = System.Text.Json.JsonDocument.Parse(run.Stdout);
+        var kinds = document.RootElement.GetProperty("errors").EnumerateArray()
+            .Select(error => error.GetProperty("kind").GetString()).ToArray();
+        Assert.Contains("config", kinds);
+        Assert.Contains("file", kinds);
     }
 
     [Fact]

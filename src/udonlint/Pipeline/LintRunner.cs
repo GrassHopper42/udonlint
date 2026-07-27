@@ -9,28 +9,32 @@ namespace UdonLint.Pipeline;
 
 public sealed class LintRunner
 {
-    private static readonly IRule[] Rules = [new C001Rule(), new P001Rule()];
-
     public LintResult Run(LintRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var workingDirectory = Path.GetFullPath(request.WorkingDirectory);
         try
         {
+            var workingDirectory = Path.GetFullPath(request.WorkingDirectory);
             var configLoad = ConfigLoader.Load(workingDirectory, request.ConfigPath);
             if (configLoad.Error is not null)
             {
-                return new LintResult([], [configLoad.Error], [], workingDirectory);
+                // 설정이 깨져도 직접 지정 파일의 부재는 확인한다 — 없는 파일(FileError,
+                // exit 3)이 설정 오류(exit 2)에 가려지면 3>2 우선순위 계약이 깨진다.
+                var configErrors = new List<LintError> { configLoad.Error };
+                foreach (var file in request.Files)
+                {
+                    if (!File.Exists(Path.GetFullPath(file, workingDirectory)))
+                        configErrors.Add(new FileError(PathUtil.Normalize(file), "파일을 찾을 수 없습니다."));
+                }
+                return new LintResult([], SortErrors(configErrors), []);
             }
 
             var selection = FileSelector.Select(workingDirectory, configLoad.Configuration, request.Files);
-            if (selection.Errors.Count > 0)
-            {
-                return new LintResult([], SortErrors(selection.Errors), [], selection.ProjectRoot);
-            }
-
             var diagnostics = new List<Diagnostic>();
-            var errors = new List<LintError>();
+            // 선택 단계 오류가 있어도 선택된 나머지 파일은 끝까지 분석한다 —
+            // 조기 반환하면 뒤 파일의 FileError(exit 3)가 ConfigError(exit 2)에 가려져
+            // 3>2 우선순위 계약이 실효를 잃는다.
+            var errors = new List<LintError>(selection.Errors);
             var suppressions = new List<SuppressionRecord>();
             foreach (var file in selection.Files)
             {
@@ -41,12 +45,11 @@ public sealed class LintRunner
                 SortDiagnostics(diagnostics),
                 SortErrors(errors),
                 suppressions.OrderBy(item => item.Path, StringComparer.Ordinal)
-                    .ThenBy(item => item.Line).ThenBy(item => string.Join(",", item.RuleIds), StringComparer.Ordinal).ToArray(),
-                selection.ProjectRoot);
+                    .ThenBy(item => item.Line).ThenBy(item => string.Join(",", item.RuleIds), StringComparer.Ordinal).ToArray());
         }
         catch (Exception exception)
         {
-            return new LintResult([], [new InternalError($"예기치 않은 내부 오류: {exception.Message}")], [], workingDirectory);
+            return new LintResult([], [new InternalError($"예기치 않은 내부 오류: {exception.Message}")], []);
         }
     }
 
@@ -58,7 +61,7 @@ public sealed class LintRunner
         List<LintError> errors,
         List<SuppressionRecord> suppressionRecords)
     {
-        var relativePath = Normalize(Path.GetRelativePath(projectRoot, fullPath));
+        var relativePath = PathUtil.Normalize(Path.GetRelativePath(projectRoot, fullPath));
         SyntaxTree tree;
         try
         {
@@ -89,20 +92,13 @@ public sealed class LintRunner
             suppressionRecords.Add(new SuppressionRecord(relativePath, directive.Line, directive.RuleIds, directive.Reason, directive.IsValid));
         }
 
-        if (configuration?.IsRuleEnabled("M001") is not false)
-        {
-            diagnostics.AddRange(suppressionResult.Diagnostics.Where(item => item.RuleId == "M001"));
-        }
-        if (configuration?.IsRuleEnabled("M002") is not false)
-        {
-            diagnostics.AddRange(suppressionResult.Diagnostics.Where(item => item.RuleId == "M002"));
-        }
+        diagnostics.AddRange(suppressionResult.Diagnostics
+            .Where(item => configuration?.IsRuleEnabled(item.RuleId) is not false));
 
-        var context = new RuleContext(relativePath, tree, suppressionResult.Directives);
-        foreach (var rule in Rules)
+        var context = new RuleContext(relativePath, tree);
+        foreach (var rule in RuleRegistry.Rules)
         {
-            var ruleId = rule is C001Rule ? "C001" : "P001";
-            if (configuration?.IsRuleEnabled(ruleId) is false) continue;
+            if (configuration?.IsRuleEnabled(rule.Id) is false) continue;
             foreach (var diagnostic in rule.Analyze(context))
             {
                 if (!SuppressionParser.IsSuppressed(diagnostic, suppressionResult.Directives, tree))
@@ -122,6 +118,4 @@ public sealed class LintRunner
             .ThenBy(item => item.RuleId, StringComparer.Ordinal)
             .ThenBy(item => item.SubPattern, StringComparer.Ordinal)
             .ToArray();
-
-    private static string Normalize(string path) => path.Replace('\\', '/');
 }

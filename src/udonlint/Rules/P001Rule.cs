@@ -12,18 +12,20 @@ public sealed class P001Rule : IRule
         "GetComponent", "Find", "GetPlayerById",
     };
 
+    public string Id => "P001";
+
     public IReadOnlyList<Diagnostic> Analyze(RuleContext context)
     {
         var root = context.SyntaxTree.GetRoot();
         var diagnostics = new List<Diagnostic>();
         foreach (var method in root.DescendantNodes().OfType<MethodDeclarationSyntax>()
-                     .Where(method => method.Identifier.ValueText is "Update" or "LateUpdate" or "FixedUpdate"))
+                     .Where(method => SyntaxFacts.IsFrameCallback(method.Identifier.ValueText)))
         {
             foreach (var invocation in method.DescendantNodes().OfType<InvocationExpressionSyntax>())
             {
                 if (invocation.Ancestors().TakeWhile(node => node != method)
                     .Any(node => node is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)) continue;
-                var name = InvocationName(invocation.Expression);
+                var name = SyntaxFacts.InvocationName(invocation.Expression);
                 if (name is null || !ExpensiveNames.Contains(name)) continue;
                 if (ResolvesToSameFileUserMethod(root, method, invocation, name)) continue;
                 diagnostics.Add(DiagnosticFactory.Create(
@@ -32,15 +34,6 @@ public sealed class P001Rule : IRule
         }
         return diagnostics;
     }
-
-    private static string? InvocationName(ExpressionSyntax expression) => expression switch
-    {
-        IdentifierNameSyntax identifier => identifier.Identifier.ValueText,
-        GenericNameSyntax generic => generic.Identifier.ValueText,
-        MemberAccessExpressionSyntax member => member.Name.Identifier.ValueText,
-        MemberBindingExpressionSyntax binding => binding.Name.Identifier.ValueText,
-        _ => null,
-    };
 
     private static bool ResolvesToSameFileUserMethod(
         SyntaxNode root,
@@ -82,7 +75,7 @@ public sealed class P001Rule : IRule
         var local = method.DescendantNodes().OfType<VariableDeclaratorSyntax>()
             .Where(item => item.Identifier.ValueText == variableName && item.SpanStart < beforePosition)
             .OrderByDescending(item => item.SpanStart).FirstOrDefault();
-        if (local?.Parent?.Parent is VariableDeclarationSyntax localDeclaration) return SimpleTypeName(localDeclaration.Type);
+        if (local?.Parent is VariableDeclarationSyntax localDeclaration) return SimpleTypeName(localDeclaration.Type);
 
         var field = containingClass.Members.OfType<FieldDeclarationSyntax>()
             .FirstOrDefault(item => item.Declaration.Variables.Any(variable => variable.Identifier.ValueText == variableName));

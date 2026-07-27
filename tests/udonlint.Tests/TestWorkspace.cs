@@ -22,6 +22,22 @@ internal sealed class TestWorkspace : IDisposable
 
     public void Dispose()
     {
-        if (Directory.Exists(Root)) Directory.Delete(Root, recursive: true);
+        // AV 스캔 등으로 일시 잠긴 파일 때문에 무관한 테스트가 깨지는 것보다
+        // 임시 디렉토리 하나를 흘리는 쪽이 낫다.
+        try
+        {
+            if (Directory.Exists(Root)) Directory.Delete(Root, recursive: true);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            try
+            {
+                Thread.Sleep(50);
+                if (Directory.Exists(Root)) Directory.Delete(Root, recursive: true);
+            }
+            catch (Exception retry) when (retry is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
     }
 }

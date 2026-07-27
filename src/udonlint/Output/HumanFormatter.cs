@@ -13,9 +13,15 @@ public static class HumanFormatter
     public static string Format(LintResult result, bool useColor)
     {
         var builder = new StringBuilder();
-        foreach (var (prefix, name) in Categories)
+        // 미지 접두사 규칙도 반드시 출력한다 — 카테고리 표에 없다고 진단이 사라지면
+        // "출력은 비었는데 exit 1"이라는 설명 불가 상태가 된다.
+        var known = Categories.Select(category => category.Prefix).ToHashSet();
+        var buckets = Categories
+            .Select(category => (category.Name, Items: result.Diagnostics.Where(item => item.RuleId[0] == category.Prefix)))
+            .Append(("기타", result.Diagnostics.Where(item => !known.Contains(item.RuleId[0]))));
+        foreach (var (name, items) in buckets)
         {
-            var diagnostics = result.Diagnostics.Where(item => item.RuleId[0] == prefix).ToArray();
+            var diagnostics = items.ToArray();
             if (diagnostics.Length == 0) continue;
             builder.AppendLine(Color(name, "36", useColor));
             foreach (var diagnostic in diagnostics)

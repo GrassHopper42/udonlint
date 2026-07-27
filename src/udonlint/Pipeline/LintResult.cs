@@ -5,8 +5,7 @@ namespace UdonLint.Pipeline;
 public sealed record LintResult(
     IReadOnlyList<Diagnostic> Diagnostics,
     IReadOnlyList<LintError> Errors,
-    IReadOnlyList<SuppressionRecord> Suppressions,
-    string ProjectRoot)
+    IReadOnlyList<SuppressionRecord> Suppressions)
 {
-    public static LintResult Empty(string projectRoot) => new([], [], [], projectRoot);
+    public static LintResult Empty() => new([], [], []);
 }

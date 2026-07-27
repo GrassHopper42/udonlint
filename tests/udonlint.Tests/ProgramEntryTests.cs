@@ -9,11 +9,10 @@ public sealed class ProgramEntryTests
     public void Exit_priority_is_internal_config_issue_clean()
     {
         var diagnostic = MakeDiagnostic(DiagnosticSeverity.Error);
-        var root = Directory.GetCurrentDirectory();
-        Assert.Equal(3, ProgramEntry.ToExitCode(new LintResult([diagnostic], [new ConfigError("config"), new FileError("x", "file")], [], root), DiagnosticSeverity.Error));
-        Assert.Equal(2, ProgramEntry.ToExitCode(new LintResult([diagnostic], [new ConfigError("config")], [], root), DiagnosticSeverity.Error));
-        Assert.Equal(1, ProgramEntry.ToExitCode(new LintResult([diagnostic], [], [], root), DiagnosticSeverity.Error));
-        Assert.Equal(0, ProgramEntry.ToExitCode(LintResult.Empty(root), DiagnosticSeverity.Error));
+        Assert.Equal(3, ProgramEntry.ToExitCode(new LintResult([diagnostic], [new ConfigError("config"), new FileError("x", "file")], []), DiagnosticSeverity.Error));
+        Assert.Equal(2, ProgramEntry.ToExitCode(new LintResult([diagnostic], [new ConfigError("config")], []), DiagnosticSeverity.Error));
+        Assert.Equal(1, ProgramEntry.ToExitCode(new LintResult([diagnostic], [], []), DiagnosticSeverity.Error));
+        Assert.Equal(0, ProgramEntry.ToExitCode(LintResult.Empty(), DiagnosticSeverity.Error));
     }
 
     [Fact]
@@ -92,6 +91,102 @@ public sealed class ProgramEntryTests
         Assert.Contains("Usage:", help.Stdout, StringComparison.Ordinal);
         Assert.Equal(0, version.ExitCode);
         Assert.Equal("0.0.1", version.Stdout.Trim());
+    }
+
+    [Fact]
+    public void Double_dash_treats_everything_after_as_file_paths()
+    {
+        using var workspace = new TestWorkspace();
+        workspace.Write("clean.cs", "public class Clean { }\n");
+        Assert.Equal(0, Run(["--", "clean.cs"], workspace.Root).ExitCode);
+        Assert.Equal(3, Run(["--", "--strict"], workspace.Root).ExitCode);
+    }
+
+    [Fact]
+    public void Format_space_form_accepts_json_and_human_and_rejects_unknown()
+    {
+        using var workspace = new TestWorkspace();
+        workspace.Write("clean.cs", "public class Clean { }\n");
+        var json = Run(["--format", "json", "clean.cs"], workspace.Root);
+        Assert.Equal(0, json.ExitCode);
+        using var document = JsonDocument.Parse(json.Stdout);
+        Assert.Equal(1, document.RootElement.GetProperty("schema_version").GetInt32());
+        Assert.Equal(0, Run(["--format", "human", "clean.cs"], workspace.Root).ExitCode);
+        Assert.Equal(2, Run(["--format", "xml", "clean.cs"], workspace.Root).ExitCode);
+    }
+
+    [Fact]
+    public void Unknown_flag_before_format_json_still_answers_in_json()
+    {
+        using var workspace = new TestWorkspace();
+        var run = Run(["--oops", "--format", "json"], workspace.Root);
+        Assert.Equal(2, run.ExitCode);
+        using var document = JsonDocument.Parse(run.Stdout);
+        var error = Assert.Single(document.RootElement.GetProperty("errors").EnumerateArray());
+        Assert.Equal("config", error.GetProperty("kind").GetString());
+        Assert.False(string.IsNullOrWhiteSpace(error.GetProperty("message").GetString()));
+    }
+
+    [Fact]
+    public void Human_format_writes_plain_diagnostics_without_ansi_escapes()
+    {
+        using var workspace = new TestWorkspace();
+        workspace.Write("Assets/issue.cs", "[UdonBehaviourSyncMode(BehaviourSyncMode.Continuous)] public class Issue { [UdonSynced] public string text; }\n");
+        var run = Run(["Assets/issue.cs"], workspace.Root);
+        Assert.Equal(1, run.ExitCode);
+        Assert.Contains("C001", run.Stdout, StringComparison.Ordinal);
+        Assert.Contains("Assets/issue.cs", run.Stdout, StringComparison.Ordinal);
+        Assert.Matches(@"Assets/issue\.cs:\d+:\d+ ", run.Stdout);
+        Assert.Empty(run.Stderr);
+        Assert.DoesNotContain('\u001b', run.Stdout);
+    }
+
+    [Fact]
+    public void Config_followed_by_flag_is_usage_error_and_scan_still_sees_format()
+    {
+        using var workspace = new TestWorkspace();
+        var run = Run(["--config", "--format", "json"], workspace.Root);
+        Assert.Equal(2, run.ExitCode);
+        using var document = JsonDocument.Parse(run.Stdout);
+        Assert.Equal("config", document.RootElement.GetProperty("errors")[0].GetProperty("kind").GetString());
+    }
+
+    [Fact]
+    public void Format_followed_by_flag_does_not_swallow_submode()
+    {
+        using var workspace = new TestWorkspace();
+        var run = Run(["--format", "--list-suppressions"], workspace.Root);
+        Assert.Equal(2, run.ExitCode);
+        Assert.Contains("오류", run.Stdout, StringComparison.Ordinal);
+        Assert.Contains("억제", run.Stdout, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Tolerant_scan_uses_last_format_value_on_parse_error()
+    {
+        using var workspace = new TestWorkspace();
+        var run = Run(["--oops", "--format", "json", "--format=human"], workspace.Root);
+        Assert.Equal(2, run.ExitCode);
+        Assert.False(run.Stdout.StartsWith('{'));
+    }
+
+    [Fact]
+    public void List_suppressions_submode_survives_parse_error()
+    {
+        using var workspace = new TestWorkspace();
+        var run = Run(["--list-suppressions", "--oops", "--format=json"], workspace.Root);
+        Assert.Equal(2, run.ExitCode);
+        using var document = JsonDocument.Parse(run.Stdout);
+        Assert.True(document.RootElement.TryGetProperty("suppressions", out _));
+    }
+
+    [Fact]
+    public void Tolerant_scan_stops_at_double_dash()
+    {
+        using var workspace = new TestWorkspace();
+        var run = Run(["--oops", "--", "--format=json"], workspace.Root);
+        Assert.Equal(2, run.ExitCode);
+        Assert.False(run.Stdout.StartsWith('{'));
     }
 
     private static Diagnostic MakeDiagnostic(DiagnosticSeverity severity) => new(

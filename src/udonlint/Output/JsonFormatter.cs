@@ -38,22 +38,7 @@ public static class JsonFormatter
                 writer.WriteEndObject();
             }
             writer.WriteEndArray();
-            writer.WritePropertyName("errors");
-            writer.WriteStartArray();
-            foreach (var error in result.Errors)
-            {
-                writer.WriteStartObject();
-                writer.WriteString("kind", error switch
-                {
-                    ConfigError => "config",
-                    FileError => "file",
-                    InternalError => "internal",
-                    _ => "internal",
-                });
-                writer.WriteString("message", error.Message);
-                writer.WriteEndObject();
-            }
-            writer.WriteEndArray();
+            WriteErrors(writer, result);
             writer.WriteEndObject();
         }
         return Encoding.UTF8.GetString(stream.ToArray()) + Environment.NewLine;
@@ -87,13 +72,29 @@ public static class JsonFormatter
                 writer.WriteEndObject();
             }
             writer.WriteEndArray();
-            writer.WritePropertyName("errors");
-            writer.WriteStartArray();
-            foreach (var error in result.Errors) writer.WriteStringValue(error.Message);
-            writer.WriteEndArray();
+            WriteErrors(writer, result);
             writer.WriteEndObject();
         }
         return Encoding.UTF8.GetString(stream.ToArray()) + Environment.NewLine;
+    }
+
+    private static void WriteErrors(Utf8JsonWriter writer, LintResult result)
+    {
+        writer.WritePropertyName("errors");
+        writer.WriteStartArray();
+        foreach (var error in result.Errors)
+        {
+            writer.WriteStartObject();
+            writer.WriteString("kind", error switch
+            {
+                ConfigError => "config",
+                FileError => "file",
+                _ => "internal",
+            });
+            writer.WriteString("message", error.Message);
+            writer.WriteEndObject();
+        }
+        writer.WriteEndArray();
     }
 
     private static string Lower<T>(T value) where T : struct, Enum =>

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using UdonLint.Pipeline;
+using UdonLint.Rules;
 
 namespace UdonLint.Configuration;
 
@@ -12,11 +13,6 @@ public static class ConfigLoader
         "include", "exclude", "rules",
     };
 
-    private static readonly HashSet<string> KnownRuleIds = new(StringComparer.Ordinal)
-    {
-        "C001", "P001", "M001", "M002",
-    };
-
     public static ConfigLoadResult Load(string workingDirectory, string? explicitPath)
     {
         var configPath = explicitPath is null
@@ -27,7 +23,7 @@ public static class ConfigLoader
         {
             return explicitPath is null
                 ? new ConfigLoadResult(null, null)
-                : new ConfigLoadResult(null, new ConfigError($"설정 파일을 찾을 수 없습니다: {Normalize(configPath)}"));
+                : new ConfigLoadResult(null, new ConfigError($"설정 파일을 찾을 수 없습니다: {PathUtil.Normalize(configPath)}"));
         }
 
         try
@@ -82,7 +78,7 @@ public static class ConfigLoader
                     {
                         return Invalid($"규칙 설정이 중복되었습니다: {ruleProperty.Name}");
                     }
-                    if (!KnownRuleIds.Contains(ruleProperty.Name))
+                    if (!RuleRegistry.KnownIds.Contains(ruleProperty.Name))
                     {
                         return Invalid($"알 수 없는 규칙 ID입니다: {ruleProperty.Name}");
                     }
@@ -123,7 +119,7 @@ public static class ConfigLoader
             return Invalid($"설정 파일을 읽을 수 없습니다: {exception.Message}");
         }
 
-        ConfigLoadResult Invalid(string message) => new(null, new ConfigError(message));
+        ConfigLoadResult Invalid(string message) => new(null, new ConfigError($"{PathUtil.Normalize(configPath)}: {message}"));
     }
 
     private static bool TryReadStringArray(
@@ -154,11 +150,9 @@ public static class ConfigLoader
                 error = $"{name}의 모든 항목은 비어 있지 않은 문자열이어야 합니다.";
                 return false;
             }
-            result.Add(Normalize(item.GetString()!));
+            result.Add(PathUtil.Normalize(item.GetString()!));
         }
         values = result;
         return true;
     }
-
-    private static string Normalize(string path) => path.Replace('\\', '/');
 }

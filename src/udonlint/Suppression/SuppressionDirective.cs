@@ -7,7 +7,6 @@ public sealed record SuppressionDirective(
     string? Reason,
     int Line,
     int Column,
-    TextSpan CommentSpan,
     TextSpan? TargetSpan,
     bool IsValid);
 

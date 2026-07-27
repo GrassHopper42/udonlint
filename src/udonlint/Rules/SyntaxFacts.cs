@@ -34,6 +34,18 @@ internal static class SyntaxFacts
 
     public static bool IsSynced(FieldDeclarationSyntax field) => HasAttribute(field.AttributeLists, "UdonSynced");
 
+    public static bool IsFrameCallback(string methodName) =>
+        methodName is "Update" or "LateUpdate" or "FixedUpdate";
+
+    public static string? InvocationName(ExpressionSyntax expression) => expression switch
+    {
+        IdentifierNameSyntax identifier => identifier.Identifier.ValueText,
+        GenericNameSyntax generic => generic.Identifier.ValueText,
+        MemberAccessExpressionSyntax member => member.Name.Identifier.ValueText,
+        MemberBindingExpressionSyntax binding => binding.Name.Identifier.ValueText,
+        _ => null,
+    };
+
     public static bool IsArrayOrString(TypeSyntax type) =>
         type is ArrayTypeSyntax ||
         type is PredefinedTypeSyntax predefined && predefined.Keyword.IsKind(SyntaxKind.StringKeyword) ||

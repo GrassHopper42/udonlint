@@ -1,0 +1,28 @@
+﻿{
+  "schema_version": 1,
+  "suppressions": [
+    {
+      "path": "Assets/한글.cs",
+      "line": 3,
+      "rule_ids": [
+        "P001"
+      ],
+      "reason": "프레임당 한 번 보장",
+      "valid": true
+    }
+  ],
+  "errors": [
+    {
+      "kind": "config",
+      "message": "설정 오류 예시"
+    },
+    {
+      "kind": "file",
+      "message": "Assets/깨짐.cs: 파일 오류 예시"
+    },
+    {
+      "kind": "internal",
+      "message": "내부 오류 예시"
+    }
+  ]
+}
